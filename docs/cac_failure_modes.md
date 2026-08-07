@@ -197,3 +197,77 @@ motion, which points at gold label noise on this category rather than an extract
   44 of 140 failures (31%).
 - All of this is measured against terse auto-labeled CoC. Model rollouts will have a
   different profile — most likely more of mode C2 and less of mode A.
+
+---
+
+# CORRECTION: most of these are gold label errors, not scorer errors
+
+Everything above was written on the assumption stated throughout
+`cac_scorer_design_results.md` — that the gold CoC agrees with the ego trajectory by
+construction, so disagreement is scorer error. **That assumption is false.** The gold CoC is
+VLM output from dash-cam video, and nothing guarantees it matches the recorded motion.
+
+`scripts/cac_raw_arbiter.py` measures what the ego actually did over the decision window
+straight from the ~100 Hz egomotion parquet, with no meta-action classifier involved, for all
+2077 events. The sign convention was validated against the classifier's own labels:
+`SteerLeft` segments have median lateral +0.87 m (96% positive), `SteerRight` −0.95 m (3%).
+
+## Gold CoC vs raw ego motion
+
+| | n | share |
+|---|---|---|
+| gold CoC supported by raw motion | 1681 | 80.9% |
+| **gold CoC contradicted by raw motion** | **386** | **18.6%** |
+| no claim extracted | 10 | 0.5% |
+
+## Scorer verdict × label reliability
+
+| | n | share |
+|---|---|---|
+| PASS, label verified | 1630 | 78.5% |
+| PASS, label contradicted | 307 | 14.8% |
+| **FAIL, label verified** — real scorer error | **51** | **2.5%** |
+| **FAIL, label contradicted** — gold error | **79** | **3.8%** |
+| FAIL, no claim | 10 | 0.5% |
+
+**56.4% of the 140 documented failures are events where the gold label contradicts the
+recorded motion.** Per mode: D1 62%, C1 49%, C2 50%, **D2 95%** — the lateral direction
+flips are almost entirely mislabelled reasoning.
+
+## Corrected agreement, and the design conclusions
+
+| | all events | label-verified subset (n=1681) |
+|---|---|---|
+| E3 × M2 | 0.905 | 0.967 |
+| **E3 × M5** | **0.933** | **0.970** |
+| E3 × M7 | 0.973 | 0.994 |
+| E2x × M5 | 0.932 | 0.964 |
+| E2x × M2 | 0.896 | 0.955 |
+
+**Every design ranking survives.** M5 still beats M2, the LLM extractor still beats the
+regex, M7 is still highest on raw agreement and still rejected on vacuity. Nothing selected
+under the bad assumption needs revisiting — the assumption inflated the error rate uniformly
+rather than favouring any particular design.
+
+The corrected headline is **0.970**, not 0.933.
+
+## Caveats on the arbiter
+
+- The raw arbiter is itself thresholded (0.40 m lateral, 0.30 m/s). Sensitivity: the
+  "contradicted" share moves 30%→52% of failures as the threshold relaxes from
+  0.75 m/0.5 m/s to sign-only. **The direction-opposite cases are threshold-free**, however:
+  ~48% of failures have the ego moving the *opposite* way to the claim under any cutoff.
+- 307 events (14.8%) are PASS-but-contradicted: the scorer and the classifier agree with a
+  label that raw pose disputes. That is the arbiter disagreeing with the classifier, and it
+  bounds how much weight the arbiter alone should carry.
+- Some apparent longitudinal contradictions are timing artefacts, not label errors — "Stop
+  for the red light" with the ego accelerating **from 0.0 m/s** means it was already stopped
+  and is moving off. These are excluded from the strict set.
+- The strictest set is the 25 events where the raw pose **and** the classifier agree with
+  each other and both contradict the CoC. A detector miss cannot explain those.
+
+## What to do about it
+
+Screening CoC labels against raw ego motion is cheap, needs no model, and removes ~19% of
+labels that a correct policy could not satisfy. That is worth doing before this corpus is
+used to train or evaluate anything — reward training included.
