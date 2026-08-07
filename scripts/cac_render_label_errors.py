@@ -1,0 +1,206 @@
+#!/usr/bin/env python
+"""Render BEV trajectory + front-camera frame for gold-CoC label-error cases.
+
+Sanity-check figures for `docs/cac_failure_modes.md` and the published label-error artifact:
+for each case where the gold CoC contradicts the recorded motion, show what the ego actually
+did (BEV, from raw egomotion) next to what it was looking at (front wide camera at t0).
+
+Camera video is pulled with partial-zip HTTP range reads -- `HfFileSystem.open` + `ZipFile`
+fetches only the central directory, then one range read per clip (~5-40 MB) instead of the
+whole ~2 GB chunk archive. Each clip carries a `.timestamps.parquet` so the frame is picked
+by actual timestamp rather than assuming a constant frame rate.
+
+Outputs base64 data URIs (JPEG) to a JSON file for embedding in the artifact.
+
+    ~/repos/alpamayo1.5/a1_5_venv/bin/python scripts/cac_render_label_errors.py
+"""
+
+import argparse
+import base64
+import collections
+import io
+import json
+import os
+import subprocess
+import tempfile
+import zipfile
+
+import numpy as np
+import pandas as pd
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+HF_CAM = ("datasets/nvidia/PhysicalAI-Autonomous-Vehicles/camera/"
+          "camera_front_wide_120fov/camera_front_wide_120fov.chunk_{chunk:04d}.zip")
+
+# Cases where raw ego pose AND the meta-action classifier agree with each other and both
+# contradict the gold CoC (see cac_raw_arbiter.py). clip prefix -> (t0, claim, note)
+# Lateral cases are restricted to near-straight road (|heading change| < 5 deg over the
+# window). On a curving road the absolute lateral displacement measured here conflates
+# road-following with a lane-relative maneuver, and there is no lane reference in this
+# dataset to separate them -- so large-displacement cases on bends are NOT evidence of a
+# label error, even though they look like the most dramatic ones.
+CASES = [
+    ("d886054b", 133, "shift left", "raw: -3.19 m right"),
+    ("e0cb28da", 78, "shift right", "raw: +0.95 m left"),
+    ("1e0e0a65", 100, "shift right", "raw: +0.94 m left"),
+    ("b90b46af", 53, "steer right", "raw: +0.92 m left"),
+    ("476fed83", 170, "shift left", "raw: -0.82 m right"),
+    ("b5a3c04b", 104, "steer left", "raw: -0.82 m right"),
+    ("bb9bcc5a", 84, "gentle deceleration", "raw: +4.08 m/s"),
+    ("4978d5d9", 92, "adapt speed", "raw: -3.24 m/s"),
+    ("67bd3fb3", 34, "gentle acceleration", "raw: -2.50 m/s"),
+    ("78da46b6", 150, "decelerate", "raw: +1.83 m/s"),
+    ("2f3a0b15", 164, "gentle deceleration", "raw: +1.38 m/s"),
+]
+
+BACK_S, FWD_S = 2.0, 4.0     # BEV window around the decision frame
+
+
+def bev_png(df, t_us, claim_dir):
+    """Ego-frame BEV over [t0-2s, t0+4s]; heading at t0 points up, +x is left."""
+    t = df["timestamp"].to_numpy(float)
+    i0 = int(np.searchsorted(t, t_us - BACK_S * 1e6))
+    ic = int(np.searchsorted(t, t_us))
+    i1 = int(np.searchsorted(t, t_us + FWD_S * 1e6))
+    x, y = df["x"].to_numpy(float)[i0:i1], df["y"].to_numpy(float)[i0:i1]
+    qx, qy, qz, qw = (df[c].to_numpy(float)[ic] for c in ("qx", "qy", "qz", "qw"))
+    psi = float(np.arctan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy**2 + qz**2)))
+    ox, oy = df["x"].to_numpy(float)[ic], df["y"].to_numpy(float)[ic]
+    dx, dy = x - ox, y - oy
+    fwd = dx * np.cos(psi) + dy * np.sin(psi)          # along initial heading
+    lat = -dx * np.sin(psi) + dy * np.cos(psi)         # +ve left
+    k = ic - i0
+
+    fig, ax = plt.subplots(figsize=(3.1, 3.5), dpi=125)
+    ax.plot(lat[:k + 1], fwd[:k + 1], color="#9AA5AC", lw=2.0, zorder=2, label="past 2 s")
+    ax.plot(lat[k:], fwd[k:], color="#13707F", lw=2.6, zorder=3, label="next 4 s")
+    ax.scatter([0], [0], s=46, color="#16202A", zorder=5)
+    ax.axvline(0, color="#C9D1D6", lw=.8, ls=(0, (4, 4)), zorder=1)
+
+    # the direction the label claims, as a short arrow at the decision point
+    if "left" in claim_dir:
+        ax.annotate("", xy=(2.2, 0), xytext=(0.4, 0),
+                    arrowprops=dict(arrowstyle="-|>", color="#A85824", lw=2.0))
+    elif "right" in claim_dir:
+        ax.annotate("", xy=(-2.2, 0), xytext=(-0.4, 0),
+                    arrowprops=dict(arrowstyle="-|>", color="#A85824", lw=2.0))
+
+    # NOT equal aspect. At highway speed the window covers ~100 m forward against a few
+    # metres of lateral deviation, so an equal-aspect plot renders the maneuver as a
+    # vertical line. The lateral axis is deliberately exaggerated and labelled as such.
+    span = max(2.5, float(np.abs(lat).max()) * 1.45)
+    ax.set_xlim(span, -span)                            # +left on the LEFT of the figure
+    ax.set_ylim(fwd.min() - 2, fwd.max() + 3)
+    ax.set_xlabel("lateral (m)  ← right | left →\nscale exaggerated", fontsize=7.5,
+                  color="#64727C")
+    ax.set_ylabel("forward (m)", fontsize=7.5, color="#64727C")
+    ax.tick_params(labelsize=7, colors="#64727C")
+    for s in ax.spines.values():
+        s.set_color("#D9DEE1")
+    ax.grid(True, color="#EDF0F1", lw=.7)
+    ax.legend(fontsize=6.5, loc="upper left", frameon=False, labelcolor="#64727C")
+    fig.tight_layout(pad=0.35)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor="white")
+    plt.close(fig)
+    return buf.getvalue()
+
+
+def camera_jpeg(zf, clip_full, t_us, width=560):
+    """Extract the frame nearest t_us, picked from the clip's own timestamp table."""
+    mp4 = f"{clip_full}.camera_front_wide_120fov.mp4"
+    tsf = f"{clip_full}.camera_front_wide_120fov.timestamps.parquet"
+    names = set(zf.namelist())
+    if mp4 not in names:
+        return None
+    seek = t_us / 1e6
+    if tsf in names:
+        try:
+            tdf = pd.read_parquet(io.BytesIO(zf.read(tsf)))
+            col = tdf.columns[0]
+            ts = tdf[col].to_numpy(float)
+            ts = ts - ts.min()
+            j = int(np.argmin(np.abs(ts - t_us)))
+            seek = float(ts[j]) / 1e6
+        except Exception:
+            pass
+    with tempfile.TemporaryDirectory() as td:
+        vp = os.path.join(td, "v.mp4")
+        op = os.path.join(td, "f.jpg")
+        with open(vp, "wb") as fh:
+            fh.write(zf.read(mp4))
+        r = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{max(seek,0):.3f}", "-i", vp,
+             "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "4", op],
+            capture_output=True)
+        if r.returncode or not os.path.exists(op):
+            return None
+        return open(op, "rb").read()
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", default="label_error_figures.json")
+    ap.add_argument("--scratch", default=os.environ.get("SCRATCH", "/tmp"))
+    args = ap.parse_args()
+
+    from huggingface_hub import HfFileSystem
+
+    ci = pd.read_parquet(os.path.expanduser("~/datasets/pai_av_dataset/clip_index.parquet"))
+    ids = ci.index.astype(str)
+    full = {p: next(i for i in ids if i.startswith(p)) for p, _, _, _ in CASES}
+    chunk = {p: int(ci.loc[full[p], "chunk"]) for p, _, _, _ in CASES}
+
+    # event_start_timestamp, keyed by (clip, frame)
+    rdf = pd.read_parquet(os.path.expanduser(
+        "~/datasets/pai_av_dataset/reasoning/ood_reasoning.parquet"))
+    tsmap = {}
+    for clip, row in rdf.iterrows():
+        ev = row["events"]
+        if ev is None or not isinstance(ev, (str, list, np.ndarray)):
+            continue
+        for e in (json.loads(ev) if isinstance(ev, str) else list(ev)):
+            e = json.loads(e) if isinstance(e, str) else e
+            tsmap[(clip, int(e["event_start_frame"]))] = float(e["event_start_timestamp"])
+
+    ego_idx = json.load(open(os.path.join(args.scratch, "ego_index.json")))
+    fs = HfFileSystem()
+    out = {}
+
+    by_chunk = collections.defaultdict(list)
+    for pre, t0, claim, note in CASES:
+        by_chunk[chunk[pre]].append((pre, t0, claim, note))
+
+    for ch, items in sorted(by_chunk.items()):
+        try:
+            zf = zipfile.ZipFile(fs.open(HF_CAM.format(chunk=ch), "rb"))
+        except Exception as e:
+            print(f"  chunk {ch}: cannot open ({e})")
+            zf = None
+        for pre, t0, claim, note in items:
+            cid = full[pre]
+            t_us = tsmap.get((cid, t0))
+            rec = {}
+            zpath, member = ego_idx.get(cid, (None, None))
+            if zpath and t_us is not None:
+                edf = pd.read_parquet(io.BytesIO(zipfile.ZipFile(zpath).read(member)))
+                rec["bev"] = "data:image/png;base64," + base64.b64encode(
+                    bev_png(edf, t_us, claim)).decode()
+            if zf is not None and t_us is not None:
+                jp = camera_jpeg(zf, cid, t_us)
+                if jp:
+                    rec["cam"] = "data:image/jpeg;base64," + base64.b64encode(jp).decode()
+            out[f"{pre}|{t0}"] = rec
+            print(f"  {pre} t0={t0}: bev={'y' if 'bev' in rec else 'n'} "
+                  f"cam={'y' if 'cam' in rec else 'n'}")
+
+    json.dump(out, open(args.out, "w"))
+    mb = os.path.getsize(args.out) / 1e6
+    print(f"\nwrote {args.out}  ({mb:.2f} MB of data URIs)")
+
+
+if __name__ == "__main__":
+    main()
