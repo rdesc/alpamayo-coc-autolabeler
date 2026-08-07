@@ -43,6 +43,9 @@ HF_CAM = ("datasets/nvidia/PhysicalAI-Autonomous-Vehicles/camera/"
 # dataset to separate them -- so large-displacement cases on bends are NOT evidence of a
 # label error, even though they look like the most dramatic ones.
 CASES = [
+    # NOT a label error -- kept because it is the case that exposed the confound. Rendered
+    # for the caveat block in the artifact, not for the label-error list.
+    ("8d654dcc", 60, "steer left", "raw: -3.68 m right, road bends -7.4 deg"),
     ("d886054b", 133, "shift left", "raw: -3.19 m right"),
     ("e0cb28da", 78, "shift right", "raw: +0.95 m left"),
     ("1e0e0a65", 100, "shift right", "raw: +0.94 m left"),
