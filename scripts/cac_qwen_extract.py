@@ -10,7 +10,11 @@ Each CoC yields a LIST of claims (multi-claim, per the E2/E3 design) with fields
     axis        "lateral" | "longitudinal"
     bucket      lateral: left|right|straight ; longitudinal: speed_up|slow_down|steady|reverse
     magnitude   "gentle" | "strong" | null      (null when the text does not say)
-    cause       closed-set causal class or null (the E4 arm; ignored by kinematic matchers)
+    cause       closed-set decision label from Alpamayo-R1 Table 1, or null -- 7 longitudinal
+                classes (unchanged) and 8 lateral classes (added below); the E4 arm, ignored
+                by the shipped kinematic matchers on either axis (M3/M8 special-case lateral
+                to skip cause entirely, so this is safe to populate for analysis purposes
+                without touching scoring behavior)
 
 Usage:
     ~/repos/alpamayo1.5/a1_5_venv/bin/python scripts/cac_qwen_extract.py --out qwen_claims.json
@@ -53,9 +57,19 @@ bucket for axis="lateral": one of
 magnitude: "gentle" if the text says gentle/slight/slowly/smoothly; "strong" if it says \
 strong/sharp/hard/abrupt/sudden/firmly; otherwise null. Do NOT guess: most text omits it.
 
-cause (longitudinal only, else null), one of:
+cause: closed-set decision label from the Alpamayo-R1 taxonomy (Table 1), or null if none of
+these clearly fits. For axis="longitudinal", one of:
   "set_speed", "lead_following", "speed_adaptation", "gap_search", "accel_pass",
   "yield", "stop_static"
+For axis="lateral", one of:
+  "lane_keep"          - stays within the lane, minor in-lane offsets only, never crosses a lane line
+  "merge_split"        - transitions between facilities (on-ramp<->mainline, weave segment); NOT a same-road lane change
+  "nudge_out_of_lane"  - brief, intentional lane-line crossing for clearance around a hazard, then returns to the original lane
+  "nudge_in_lane"      - temporary offset within the lane (no line crossing) for clearance around a hazard
+  "lane_change"        - full adjacent-lane transition with gap negotiation
+  "pull_over"          - moves toward the edge/shoulder/curb or a designated stop area
+  "turn"               - planned path onto a different road segment with a significant heading change (intersection/roundabout/U-turn)
+  "maneuver_abort"     - cancels an ongoing lateral maneuver and re-centers
 
 CRITICAL RULES:
 - Only report an axis the text ACTUALLY states a decision for. A purely lateral sentence \
@@ -75,13 +89,17 @@ FEWSHOT = [
     ("Steer right to proceed along the route while maintaining a safe distance from the pedestrians on the right.",
      [{"axis": "lateral", "bucket": "right", "magnitude": None, "cause": None}]),
     ("Slightly shift left following the temporary lane through the construction zone.",
-     [{"axis": "lateral", "bucket": "left", "magnitude": "gentle", "cause": None}]),
+     [{"axis": "lateral", "bucket": "left", "magnitude": "gentle", "cause": "nudge_in_lane"}]),
     ("Merge left and slow to a stop due to a right-lane closure.",
-     [{"axis": "lateral", "bucket": "left", "magnitude": None, "cause": None},
+     [{"axis": "lateral", "bucket": "left", "magnitude": None, "cause": "lane_change"},
       {"axis": "longitudinal", "bucket": "slow_down", "magnitude": None,
        "cause": "stop_static"}]),
     ("Go straight and maintain in lane for upcoming construction zone.",
-     [{"axis": "lateral", "bucket": "straight", "magnitude": None, "cause": None}]),
+     [{"axis": "lateral", "bucket": "straight", "magnitude": None, "cause": "lane_keep"}]),
+    ("Turn left at the intersection to follow the planned route.",
+     [{"axis": "lateral", "bucket": "left", "magnitude": None, "cause": "turn"}]),
+    ("Pull over to the curb to allow the emergency vehicle to pass.",
+     [{"axis": "lateral", "bucket": "right", "magnitude": None, "cause": "pull_over"}]),
 ]
 
 VALID_LON = {"speed_up", "slow_down", "steady", "reverse"}
