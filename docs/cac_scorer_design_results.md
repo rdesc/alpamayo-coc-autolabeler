@@ -15,6 +15,34 @@ See also [`coc_checkability_case_study.md`](coc_checkability_case_study.md) — 
 example ("maintain a safe distance") showing why part of the residual error is text the gold
 CoC never made checkable, and why that is not fixable by scorer or prompt design.
 
+> **Update — M5-abstain.** A follow-on matcher, **M5-abstain**, now supersedes plain M5 as
+> the recommended configuration: it declines to score (`scored=False`) a **lateral** claim
+> whose own CoC text hedges the direction ("steer *slightly* left"), because hedged lateral
+> claims score 0.512 vs 0.952 for unhedged ones, while hedged longitudinal claims show no such
+> gap and are left untouched. Result: 0.933 → 0.941 gold agreement, 0.922 → 0.931 separation,
+> on a population trimmed 2.1% (43 of 2077 events fully abstained, roughly evenly split
+> between previously-passing and previously-failing). Implementation:
+> `scripts/cac_abstain_variant.py`. Full writeup, per-bucket breakdown, and worked examples
+> (with BEV/camera/segmentation figures): the **"Auditing CoC-Action Consistency"** artifact.
+>
+> This is a *different* mechanism from the "Abstention handling" open item below — that
+> section is about an axis having **no claim extracted at all** (silence); M5-abstain is
+> about a matcher declining to score a claim that **was** extracted, because its own hedge
+> language predicts it's unreliable. The axis-silence question remains open and unresolved.
+
+> **Update — trajectory read at t0+1s.** On top of M5-abstain, the trajectory-side reduction
+> now reads the meta-action state at `t0+1s` instead of exactly `t0` — motivated by the gold
+> CoC's generating prompt, which describes the decision over `[t0, t0+2s]`, not the instant at
+> `t0` (`scripts/cac_offset_variant.py`). Net effect on top of M5-abstain: **0.941 → 0.945**
+> gold agreement, **0.931 → 0.933** separation, 119 → 111 failures on the same 2034-event
+> population. A fine sweep (0.1s steps, 0–3s, train/val-checked) found the true peak at
+> t0+0.7s (0.948); t0+1s was chosen as a round number close to the peak, not because it's
+> optimal — see the artifact for the sweep table. **This is the current shipped
+> configuration: E3(P3) × M5-abstain, trajectory read at t0+1s** (0.945 / 0.933 / 0.012 on
+> 2034 of 2077 events; 0.977 on the 1662 of those independently corroborated by raw ego
+> motion — see `cac_failure_modes.md`'s second UPDATE and the artifact for the raw-pose
+> screen that produces that 1662 figure).
+
 ## Reference point
 
 `~/repos/alpamayo1.5/coc_action_consistency.py` ("B0") is a prior from-scratch

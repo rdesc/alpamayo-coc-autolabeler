@@ -271,3 +271,80 @@ The corrected headline is **0.970**, not 0.933.
 Screening CoC labels against raw ego motion is cheap, needs no model, and removes ~19% of
 labels that a correct policy could not satisfy. That is worth doing before this corpus is
 used to train or evaluate anything — reward training included.
+
+---
+
+# UPDATE: M5-abstain changes the failure count and the shipped matcher
+
+`scripts/cac_abstain_variant.py` adds a matcher-level fix, motivated by the D1/D2 modes
+above: a **lateral** claim whose own text hedges the direction ("steer *slightly* left") is
+withdrawn from scoring (`scored=False`) rather than judged, because hedged lateral claims
+score 0.512 vs 0.952 for unhedged ones — a gap longitudinal hedge claims do not show (0.940
+vs 0.942), so only the lateral axis gets the treatment. This is now the recommended matcher,
+superseding plain M5 (see `cac_scorer_design_results.md`).
+
+Effect: 43 of 2077 events (2.1%) are fully abstained — every claim on them was a hedged
+lateral one — and leave the scored population entirely rather than being judged; the split is
+close to even (21 previously FAIL, 22 previously PASS). Because abstaining a claim can only
+drop a constraint, never manufacture a pass, no event flips FAIL→PASS; the 140 failures above
+shrink to **119** on the 2034 remaining scored events (0.941 gold agreement, up from 0.933).
+
+D1 and C2 are the modes actually affected (both have a lateral component); C1 and the rest of
+C2 are purely longitudinal and unchanged in count:
+
+| mode (old code) | n (M5) | n (M5-abstain) | change |
+|---|---|---|---|
+| D1 — lateral vs `GoStraight` | 40 | 24 | −16, mostly excused into the 43 abstained |
+| C1 — steady/slow_down boundary | 35 | 35 | unchanged (longitudinal) |
+| C2 — longitudinal, other | 34 | 34 | unchanged (longitudinal) |
+| D2 — lateral direction flip | 21 | 16 | −5 excused, incl. 1 genuine flip mislabelled |
+| A — nothing extracted | 10 | 10 | unchanged (unrelated to hedging) |
+
+Full writeup — the axis-specific accuracy evidence, the exact-match-vs-tolerance breakdown of
+what gets abstained, the coverage-cost caveat (abstaining also drops 22 genuinely-correct
+claims, not only ambiguous ones), and worked examples with BEV/camera/segmentation figures —
+is the **"Auditing CoC-Action Consistency"** artifact, not duplicated here.
+
+The letter/number codes above (D1, C1, C2, D2, A) are informal and undocumented — there was
+never a legend, and `B` was never assigned to anything. The artifact renames them `F1`-`F5`,
+ranked by size under M5-abstain (`F1`=C1, `F2`=C2, `F3`=D1, `F4`=D2, `F5`=A); this doc keeps
+the original codes since they're what the per-mode sections above are titled with.
+
+---
+
+# UPDATE: trajectory read at t0+1s, and a correction to the 1.5% headline
+
+`scripts/cac_offset_variant.py` motivated a second change on top of M5-abstain: the shipped
+scorer originally read the trajectory's meta-action state at exactly `t0`. The gold CoC's
+generating prompt actually describes the decision over `[t0, t0+2s]` (see that script's
+docstring), so `t0` itself is not necessarily what the CoC was written to describe. Reading
+one second later fixes 21 of the M5-abstain failures and breaks 13 that used to pass, a net
++8: **119 → 111** failures on the same 2034-event scored population, **0.941 → 0.945** gold
+agreement (`hard_neg` 0.012, `hard_sep` 0.933). A fine sweep of offsets (0.0–3.0s in 0.1s
+steps, checked separately on train/val splits) found the true peak at **t0+0.7s** (0.9484
+accuracy), not t0+1s (0.9454) — t0+1s was chosen anyway as a round number close to the peak,
+not because it's optimal. This is now the shipped configuration: **E3(P3) × M5-abstain,
+trajectory read at t0+1s**.
+
+Final F1-F5 counts on the 111 (renamed per the note above, ranked by size):
+
+| code | description | n | % |
+|---|---|---|---|
+| F1 | longitudinal, steady/slow_down boundary (dead band) | 37 | 33.3% |
+| F2 | longitudinal, other (split: dead band / real sign disagreement) | 25 | 22.5% |
+| F3 | lateral maneuver vs `GoStraight` (segmentation dead band) | 21 | 18.9% |
+| F4 | lateral direction flip (timing / gold-label error) | 18 | 16.2% |
+| F5 | nothing extracted (extraction) | 10 | 9.0% |
+
+Some events changed category under the offset move (e.g. a `MaintainSpeed` read at `t0`
+becoming `GentleAcceleration` at `t0+1s` turns a dead-band F1 into a genuine-disagreement F2)
+— the table above is the final t0+1s state, not the sum of the two independent changes.
+
+**Correction to the 1.5% headline.** The raw-pose screen's road-curvature filter (heading
+change < 5° over the 3s scoring window) missed two hedged (“slightly shift”) lateral claims
+that are curves, not maneuvers — one (`d886054b`) by a 0.03° margin, one (`e0cb28da`) because
+the bend only opens up past the 3s window. Both are visible once the trajectory view extends
+to t0+6s. Withdrawing them moves the "demonstrably wrong" count from 32/2077 (1.5%) to
+**30/2077 (1.4%)**. See the artifact's caveat section for the worked examples and the
+reasoning (large/still-growing lateral offset relative to what a "slight" hedge should
+produce, confirmed against the camera frame).

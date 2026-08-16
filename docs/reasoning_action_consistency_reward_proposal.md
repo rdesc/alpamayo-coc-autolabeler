@@ -1,10 +1,53 @@
 # Reasoning–Action Consistency Reward: Matching Design Proposal
 
-Status: design proposal, not implemented. Written up during exploration of how
-to reproduce the reasoning-action consistency reward described in
-[Alpamayo-R1](https://arxiv.org/abs/2511.00088) (Sec 5.3/6.3), for which no
-implementation exists in any Alpamayo repo currently accessible (see
-`alpamayo-recipes/docs/coc_action_consistency_rl.md`).
+Status: **superseded by a working implementation** — this document is now a historical
+design sketch, not the current design. `scripts/coc_action_consistency_v2.py` +
+`scripts/cac_grid.py` + `scripts/cac_abstain_variant.py` implement and empirically validate
+a scorer along similar lines to what's proposed below, with several concrete deviations (see
+below); see `cac_scorer_design_results.md` for the full comparison and the
+**"Auditing CoC-Action Consistency"** artifact for the QA writeup. **Not yet done:**
+wiring this scorer into `alpamayo-recipes`' RL reward pipeline itself
+(`alpamayo1_x_rl/rewards/`) — the scorer exists and is validated offline against gold
+labels, but nothing in `alpamayo-recipes` calls it yet. A first draft of the reward wiring
+(matcher/trajectory/extract/reward modules under `alpamayo1_x_rl/rewards/`, an opt-in
+`coc_consistency_weight` on `aggregated_reward_with_reasoning.py`, and a test fixture) exists
+in that repo but is uncommitted and unreviewed — the trajectory-classifier component in
+particular still needs re-validating against gold labels before trusting it.
+
+Where the implementation diverged from this proposal:
+- **Coarse buckets, not the full closed-set taxonomy.** §1 proposed an 8-class lateral / 7-class
+  longitudinal taxonomy compared via equivalence classes. The shipped scorer compares at a
+  coarser grain (`left/right/straight`, `speed_up/slow_down/steady/reverse`) because only
+  ~17% of gold CoC text states a magnitude at all — matching on the full fine-grained token
+  would fail most events for stating "slow down" instead of "gentle deceleration". The full
+  7-class token is still read by the matcher, just as the input to a boundary-tolerance rule
+  (§3's `type_score`), not as the comparison grain itself.
+- **Causal claims are dropped entirely, not scored via containment (§1's longitudinal
+  containment table).** `cac_scorer_design_results.md` Result 5 found the causal axis
+  (E4 vs E3) numerically identical and actively hurts discrimination — vetoing on causal
+  claims fires on correct rollouts, since the stated cause is not recoverable from ego
+  motion alone. Kinematic claims only.
+- **Extractor: Qwen3-VL-8B-Instruct, text-only, schema-only prompt (P3)** — not the proposed
+  Qwen3.5-35B. Prompt-sensitivity ablation (`cac_prompt_ablation.py`) found the elaborate
+  rule-based prompt buys nothing over a bare JSON schema.
+- **§4's cross-axis bonus is not implemented.** No cross-axis consistency term exists yet.
+- **A new mechanism this proposal didn't anticipate: M5-abstain.** Rather than the abstention
+  question in §8/open-items being about whole-axis silence, the shipped matcher additionally
+  declines to score a **lateral** claim whose own text hedges the direction ("steer *slightly*
+  left") — hedged lateral claims are far less reliable than unhedged ones (0.512 vs 0.952
+  accuracy) while hedged longitudinal claims show no such gap. See
+  `scripts/cac_abstain_variant.py` and the artifact.
+- **The trajectory-side decision frame moved from `t0` to `t0+1s`.** §3's `type_score` was
+  always evaluated at the single instant `t0`. The gold CoC's generating prompt actually
+  describes the decision over `[t0, t0+2s]`, so `t0` itself is not necessarily what the text
+  was written to describe (`scripts/cac_offset_variant.py`). Reading one second later is now
+  shipped: 0.941 → 0.945 gold agreement on top of M5-abstain (a fine sweep found t0+0.7s
+  closer to optimal; t0+1s was kept as a round number near the peak).
+
+Original framing, for context (written during exploration of how to reproduce the
+reasoning-action consistency reward described in [Alpamayo-R1](https://arxiv.org/abs/2511.00088)
+(Sec 5.3/6.3), for which no implementation existed in any Alpamayo repo at the time — see
+`alpamayo-recipes/docs/coc_action_consistency_rl.md`):
 
 **Assumption (input to this design, not solved here):** for a rollout, we
 reliably have two structured extractions:
