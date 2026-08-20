@@ -78,6 +78,7 @@ CASES = [
     ("67bd3fb3", 34, "gentle acceleration", "raw: -2.50 m/s"),
     ("78da46b6", 150, "decelerate", "raw: +1.83 m/s"),
     ("2f3a0b15", 164, "gentle deceleration", "raw: +1.38 m/s"),
+    ("dca2b0dd", 110, "decelerate", "raw: +1.02 m/s"),
 
     # M5-abstain examples ("what gets abstained, concretely" -- not label errors, both the
     # claim and the trajectory genuinely agree or disagree with each other; these illustrate
